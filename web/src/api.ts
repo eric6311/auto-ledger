@@ -1,3 +1,4 @@
+import { demoAssetsApi } from "./demoData";
 import type {
   AssetOverview,
   AssetSnapshot,
@@ -8,6 +9,10 @@ import type {
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "auto_ledger_api_token";
+
+export const IS_DEMO_MODE =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1");
 
 export function getStoredToken(): string {
   return localStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
@@ -42,7 +47,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const assetsApi = {
+const realAssetsApi = {
   getOverview: () => apiFetch<AssetOverview>("/api/v1/assets/overview"),
   getSnapshots: () => apiFetch<AssetSnapshot[]>("/api/v1/assets/snapshots"),
   getBanks: () => apiFetch<BankDeposit[]>("/api/v1/assets/banks"),
@@ -74,3 +79,5 @@ export const assetsApi = {
     }),
   syncAssets: () => apiFetch<SyncResponse>("/api/v1/assets/sync", { method: "POST" }),
 };
+
+export const assetsApi = IS_DEMO_MODE ? demoAssetsApi : realAssetsApi;

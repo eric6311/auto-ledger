@@ -15,7 +15,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { assetsApi, clearStoredToken, getStoredToken, setStoredToken } from "./api";
+import { IS_DEMO_MODE, assetsApi, clearStoredToken, getStoredToken, setStoredToken } from "./api";
 import {
   ARC_COLORS,
   ArcGauge,
@@ -51,7 +51,7 @@ function formatDateTime(iso: string): string {
 
 export function App() {
   const [tokenInput, setTokenInput] = useState("local-dev-token-change-me");
-  const [isAuthed, setIsAuthed] = useState<boolean>(() => Boolean(getStoredToken()));
+  const [isAuthed, setIsAuthed] = useState<boolean>(() => IS_DEMO_MODE || Boolean(getStoredToken()));
   const [authError, setAuthError] = useState("");
 
   const [overview, setOverview] = useState<AssetOverview | null>(null);
