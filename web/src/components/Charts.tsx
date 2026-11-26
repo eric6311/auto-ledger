@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { AssetAllocationItem, AssetSnapshot } from "../types";
 
-export const CATEGORY_COLORS: Record<string, string> = {
-  fund: "#2f4878",
-  taiwan_stock: "#136f4e",
-  bank_deposit: "#9e7b3b",
+export const ARC_COLORS: Record<string, string> = {
+  fund: "#FF5B37",
+  bank_deposit: "#FFC247",
+  taiwan_stock: "#7B4BFF",
 };
 
 export function formatTWD(amount: number): string {
@@ -15,14 +15,23 @@ export function formatTWD(amount: number): string {
   }).format(amount);
 }
 
-export function formatCompactTWD(amount: number): string {
-  if (Math.abs(amount) >= 10000) {
-    return `${(amount / 10000).toFixed(amount >= 1000000 ? 0 : 1)}萬`;
-  }
-  return String(Math.round(amount));
+export function formatNumber(amount: number): string {
+  return new Intl.NumberFormat("zh-TW", {
+    maximumFractionDigits: 0,
+  }).format(Math.round(amount));
 }
 
-export function AllocationDonut({
+export function formatShortK(amount: number): string {
+  if (Math.abs(amount) >= 1000) {
+    return `${formatNumber(amount / 1000)}k`;
+  }
+  return formatNumber(amount);
+}
+
+/**
+ * Horseshoe / open-bottom 3-segment arc gauge inspired by Outcrowd's Available gauge.
+ */
+export function ArcGauge({
   allocations,
   total,
   masked = false,
@@ -32,100 +41,113 @@ export function AllocationDonut({
   masked?: boolean;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
-  const radius = 66;
-  const circumference = 2 * Math.PI * radius;
-  let accumulatedOffset = 0;
+
+  const cx = 110;
+  const cy = 104;
+  const r = 78;
+  const totalSweep = 240; // degrees from 150deg to 390deg
+  const startAngle = 150;
+  const gapDeg = 10;
+
+  const activeItems = allocations.filter((a) => a.amount > 0);
+  const availableSweep = totalSweep - gapDeg * Math.max(activeItems.length - 1, 0);
+
+  const polarToCartesian = (deg: number) => {
+    const rad = (deg * Math.PI) / 180;
+    return {
+      x: cx + r * Math.cos(rad),
+      y: cy + r * Math.sin(rad),
+    };
+  };
+
+  const describeArc = (startDeg: number, endDeg: number) => {
+    const start = polarToCartesian(startDeg);
+    const end = polarToCartesian(endDeg);
+    const largeArc = endDeg - startDeg > 180 ? 1 : 0;
+    return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+  };
+
+  let cursor = startAngle;
+  const segments = activeItems.map((item) => {
+    const fraction = total > 0 ? item.amount / total : 0;
+    const sweep = Math.max(fraction * availableSweep, 4);
+    const segStart = cursor;
+    const segEnd = cursor + sweep;
+    cursor = segEnd + gapDeg;
+    return {
+      ...item,
+      path: describeArc(segStart, segEnd),
+      color: ARC_COLORS[item.category] ?? "#7B4BFF",
+    };
+  });
 
   const activeItem = hovered ? allocations.find((a) => a.category === hovered) : null;
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 4px" }}>
-        <svg width="196" height="196" viewBox="0 0 196 196" role="img" aria-label="資產配置圖">
-          <circle cx="98" cy="98" r={radius} fill="none" stroke="#efefe9" strokeWidth="22" />
-          {allocations.map((item) => {
-            const fraction = total > 0 ? item.amount / total : 0;
-            const dash = fraction * circumference;
-            const offset = -accumulatedOffset;
-            accumulatedOffset += dash;
-            const isActive = hovered === item.category;
+      <div style={{ display: "flex", justifyContent: "center" }}>
+        <svg width="220" height="175" viewBox="0 0 220 175" role="img" aria-label="資產配置圓弧圖">
+          <path
+            d={describeArc(startAngle, startAngle + totalSweep)}
+            fill="none"
+            stroke="#F1F2F6"
+            strokeWidth="12"
+            strokeLinecap="round"
+          />
+          {segments.map((seg) => {
+            const isActive = hovered === seg.category;
             const isDimmed = hovered !== null && !isActive;
-
             return (
-              <circle
-                key={item.category}
-                cx="98"
-                cy="98"
-                r={radius}
+              <path
+                key={seg.category}
+                d={seg.path}
                 fill="none"
-                stroke={CATEGORY_COLORS[item.category] ?? "#64706b"}
-                strokeWidth={isActive ? 26 : 20}
-                strokeDasharray={`${dash} ${circumference}`}
-                strokeDashoffset={offset}
-                transform="rotate(-90 98 98)"
-                opacity={isDimmed ? 0.35 : 1}
+                stroke={seg.color}
+                strokeWidth={isActive ? 16 : 12}
+                strokeLinecap="round"
+                opacity={isDimmed ? 0.3 : 1}
                 style={{
                   cursor: "pointer",
                   transition: "stroke-width 0.18s ease, opacity 0.18s ease",
                 }}
-                onMouseEnter={() => setHovered(item.category)}
+                onMouseEnter={() => setHovered(seg.category)}
                 onMouseLeave={() => setHovered(null)}
               />
             );
           })}
-          <text x="98" y="88" textAnchor="middle" fontSize="11.5" fill="#64706b">
-            {activeItem ? activeItem.label : "淨資產總額"}
-          </text>
+
           <text
-            x="98"
-            y="109"
+            x={cx}
+            y={cy - 4}
             textAnchor="middle"
-            fontSize="14.5"
+            fontSize="24"
             fontWeight="700"
-            fill="#111917"
+            fill="#0D0F12"
             className={masked ? "masked-blur" : undefined}
           >
-            {activeItem ? `${activeItem.percentage}%` : formatTWD(total)}
+            <tspan fill="#8B909A" fontWeight="600">
+              $
+            </tspan>
+            {activeItem ? formatShortK(activeItem.amount) : formatShortK(total)}
           </text>
-          {activeItem && (
-            <text
-              x="98"
-              y="125"
-              textAnchor="middle"
-              fontSize="10.5"
-              fill="#64706b"
-              className={masked ? "masked-blur" : undefined}
-            >
-              {formatTWD(activeItem.amount)}
-            </text>
-          )}
+          <text x={cx} y={cy + 20} textAnchor="middle" fontSize="12" fill="#8B909A" fontWeight="500">
+            {activeItem ? `${activeItem.label} · ${activeItem.percentage}%` : "總資產規模"}
+          </text>
         </svg>
       </div>
 
-      <div className="allocation-list">
-        {allocations.map((item) => {
-          const isActive = hovered === item.category;
-          return (
-            <div
-              className={`allocation-row ${isActive ? "active" : ""}`}
-              key={item.category}
-              onMouseEnter={() => setHovered(item.category)}
-              onMouseLeave={() => setHovered(null)}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", fontWeight: 500 }}>
-                <span
-                  className="dot"
-                  style={{ backgroundColor: CATEGORY_COLORS[item.category] ?? "#64706b" }}
-                />
-                {item.label}
-              </span>
-              <span className={`mono ${masked ? "masked-blur" : ""}`} style={{ fontSize: "0.82rem" }}>
-                {formatTWD(item.amount)}{" "}
-                <span style={{ color: "var(--ink-muted)" }}>({item.percentage}%)</span>
-              </span>
-            </div>
-          );
-        })}
+      <div className="arc-legend">
+        {allocations.map((item) => (
+          <div
+            key={item.category}
+            className={`arc-legend-item ${hovered === item.category ? "active" : ""}`}
+            onMouseEnter={() => setHovered(item.category)}
+            onMouseLeave={() => setHovered(null)}
+          >
+            <span className="dot" style={{ backgroundColor: ARC_COLORS[item.category] ?? "#7B4BFF" }} />
+            <span>{item.label}</span>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -144,194 +166,139 @@ function buildSmoothPath(pts: Array<{ x: number; y: number }>): string {
   return d;
 }
 
-export function SnapshotTrendChart({
+/**
+ * Compact sparkline curve with floating date pill tooltip (for both white Income-style card and Violet feature card).
+ */
+export function MiniTrendCurve({
   snapshots,
-  mode,
-  masked = false,
+  variant = "violet",
+  valueAccessor = (s) => s.total_assets,
+  onHoverSnapshot,
 }: {
   snapshots: AssetSnapshot[];
-  mode: "total" | "breakdown";
-  masked?: boolean;
+  variant?: "violet" | "white";
+  valueAccessor?: (s: AssetSnapshot) => number;
+  onHoverSnapshot?: (snap: AssetSnapshot | null) => void;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (snapshots.length === 0) {
-    return <p className="card-subtitle">尚無歷史資產快照資料。</p>;
+    return null;
   }
 
-  const width = 580;
-  const height = 240;
-  const padLeft = 52;
-  const padRight = 22;
-  const padTop = 20;
-  const padBottom = 30;
-  const innerW = width - padLeft - padRight;
+  const width = 220;
+  const height = 104;
+  const padX = 16;
+  const padTop = 26;
+  const padBottom = 10;
+  const innerW = width - padX * 2;
   const innerH = height - padTop - padBottom;
 
-  const allValues =
-    mode === "total"
-      ? snapshots.map((s) => s.total_assets)
-      : snapshots.flatMap((s) => [s.fund_total, s.taiwan_stock_total, s.bank_deposit_total]);
-
-  const rawMin = Math.min(...allValues);
-  const rawMax = Math.max(...allValues);
-  const minVal = rawMin * (mode === "total" ? 0.95 : 0.9);
-  const maxVal = rawMax * 1.04;
+  const values = snapshots.map(valueAccessor);
+  const minVal = Math.min(...values) * 0.96;
+  const maxVal = Math.max(...values) * 1.03;
   const span = Math.max(maxVal - minVal, 1);
 
-  const getX = (idx: number) =>
-    snapshots.length === 1 ? padLeft + innerW / 2 : padLeft + (idx / (snapshots.length - 1)) * innerW;
-  const getY = (val: number) => padTop + innerH - ((val - minVal) / span) * innerH;
-
-  const totalPts = snapshots.map((snap, idx) => ({
-    x: getX(idx),
-    y: getY(snap.total_assets),
-    snap,
-  }));
-
-  const fundPts = snapshots.map((s, idx) => ({ x: getX(idx), y: getY(s.fund_total) }));
-  const stockPts = snapshots.map((s, idx) => ({ x: getX(idx), y: getY(s.taiwan_stock_total) }));
-  const bankPts = snapshots.map((s, idx) => ({ x: getX(idx), y: getY(s.bank_deposit_total) }));
-
-  const totalLine = buildSmoothPath(totalPts);
-  const totalArea = `${totalLine} L ${totalPts[totalPts.length - 1].x.toFixed(1)} ${padTop + innerH} L ${totalPts[0].x.toFixed(1)} ${padTop + innerH} Z`;
-
-  const gridTicks = [0, 0.33, 0.66, 1].map((t) => {
-    const val = minVal + t * span;
-    return { y: getY(val), label: formatCompactTWD(val) };
+  const pts = snapshots.map((snap, idx) => {
+    const x = snapshots.length === 1 ? padX + innerW / 2 : padX + (idx / (snapshots.length - 1)) * innerW;
+    const y = padTop + innerH - ((valueAccessor(snap) - minVal) / span) * innerH;
+    return { x, y, snap };
   });
 
-  const activeIdx = hoverIdx !== null ? hoverIdx : snapshots.length - 1;
-  const active = totalPts[activeIdx];
+  const linePath = buildSmoothPath(pts);
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${height} L ${pts[0].x.toFixed(1)} ${height} Z`;
+
+  const activeIdx = hoverIdx !== null ? hoverIdx : Math.max(pts.length - 2, 0);
+  const active = pts[activeIdx];
+  const isWhite = variant === "white";
+
+  const pillWidth = 54;
+  const pillX = Math.min(Math.max(active.x - pillWidth / 2, 4), width - pillWidth - 4);
+  const pillY = Math.max(active.y - 26, 2);
 
   return (
-    <div className="trend-container">
-      <div className="trend-summary">
-        <div>
-          <span className="card-subtitle" style={{ marginRight: 8 }}>
-            {active.snap.snapshot_date}
-          </span>
-          <span className={`trend-summary-main mono ${masked ? "masked-blur" : ""}`}>
-            {formatTWD(active.snap.total_assets)}
-          </span>
-        </div>
-        <div className={`card-subtitle mono ${masked ? "masked-blur" : ""}`} style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-          <span>
-            <span className="dot" style={{ backgroundColor: CATEGORY_COLORS.fund, marginRight: 5 }} />
-            基金 {formatTWD(active.snap.fund_total)}
-          </span>
-          <span>
-            <span className="dot" style={{ backgroundColor: CATEGORY_COLORS.taiwan_stock, marginRight: 5 }} />
-            台股 {formatTWD(active.snap.taiwan_stock_total)}
-          </span>
-          <span>
-            <span className="dot" style={{ backgroundColor: CATEGORY_COLORS.bank_deposit, marginRight: 5 }} />
-            存款 {formatTWD(active.snap.bank_deposit_total)}
-          </span>
-        </div>
-      </div>
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      style={{ width: "100%", maxWidth: 220, height: "auto", overflow: "visible" }}
+      onMouseLeave={() => {
+        setHoverIdx(null);
+        onHoverSnapshot?.(null);
+      }}
+    >
+      <defs>
+        <linearGradient id={`grad-${variant}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={isWhite ? "#FFFFFF" : "#7B4BFF"} stopOpacity={isWhite ? "0.28" : "0.18"} />
+          <stop offset="100%" stopColor={isWhite ? "#FFFFFF" : "#7B4BFF"} stopOpacity="0" />
+        </linearGradient>
+      </defs>
 
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        style={{ width: "100%", height: "auto", overflow: "visible" }}
-        role="img"
-        aria-label="資產趨勢圖"
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        <defs>
-          <linearGradient id="privateBankArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0b3b32" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#0b3b32" stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
+      <path d={areaPath} fill={`url(#grad-${variant})`} />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={isWhite ? "#FFFFFF" : "#7B4BFF"}
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
 
-        {gridTicks.map((tick, i) => (
-          <g key={i}>
-            <line
-              x1={padLeft}
-              y1={tick.y}
-              x2={width - padRight}
-              y2={tick.y}
-              stroke="#e2e3dc"
-              strokeDasharray={i === 0 ? undefined : "3 4"}
-            />
-            <text
-              x={padLeft - 8}
-              y={tick.y + 3.5}
-              textAnchor="end"
-              fontSize="10"
-              fill="#64706b"
-              className={masked ? "masked-blur" : undefined}
-            >
-              {tick.label}
-            </text>
-          </g>
-        ))}
+      <line
+        x1={active.x}
+        y1={active.y}
+        x2={active.x}
+        y2={height}
+        stroke={isWhite ? "rgba(255,255,255,0.45)" : "#D1D5DB"}
+        strokeDasharray="3 3"
+      />
 
-        {mode === "total" ? (
-          <>
-            <path d={totalArea} fill="url(#privateBankArea)" />
-            <path d={totalLine} fill="none" stroke="#0b3b32" strokeWidth="2.4" strokeLinecap="round" />
-          </>
-        ) : (
-          <>
-            <path d={buildSmoothPath(fundPts)} fill="none" stroke={CATEGORY_COLORS.fund} strokeWidth="2.2" />
-            <path d={buildSmoothPath(stockPts)} fill="none" stroke={CATEGORY_COLORS.taiwan_stock} strokeWidth="2.2" />
-            <path d={buildSmoothPath(bankPts)} fill="none" stroke={CATEGORY_COLORS.bank_deposit} strokeWidth="2.2" />
-          </>
-        )}
+      <circle
+        cx={active.x}
+        cy={active.y}
+        r="4"
+        fill={isWhite ? "#FFFFFF" : "#7B4BFF"}
+        stroke={isWhite ? "#7B4BFF" : "#FFFFFF"}
+        strokeWidth="2"
+      />
 
-        {/* Active Crosshair */}
-        <line
-          x1={active.x}
-          y1={padTop}
-          x2={active.x}
-          y2={padTop + innerH}
-          stroke="#cdd0c6"
-          strokeDasharray="3 3"
+      {/* Floating Date Pill */}
+      <g style={{ pointerEvents: "none" }}>
+        <rect
+          x={pillX}
+          y={pillY}
+          width={pillWidth}
+          height="20"
+          rx="10"
+          fill={isWhite ? "#FFFFFF" : "#0D0F12"}
         />
+        <text
+          x={pillX + pillWidth / 2}
+          y={pillY + 13.5}
+          textAnchor="middle"
+          fontSize="10"
+          fontWeight="600"
+          fill={isWhite ? "#0D0F12" : "#FFFFFF"}
+        >
+          {active.snap.snapshot_date.slice(5)}
+        </text>
+      </g>
 
-        {totalPts.map((p, idx) => {
-          const isSelected = idx === activeIdx;
-          const colW = snapshots.length > 1 ? innerW / (snapshots.length - 1) : innerW;
-          return (
-            <g key={p.snap.snapshot_date}>
-              {/* Invisible wide hit-area for smooth scrubbing */}
-              <rect
-                x={p.x - colW / 2}
-                y={padTop}
-                width={colW}
-                height={innerH + 20}
-                fill="transparent"
-                style={{ cursor: "pointer" }}
-                onMouseEnter={() => setHoverIdx(idx)}
-              />
-              {mode === "total" && (
-                <circle
-                  cx={p.x}
-                  cy={p.y}
-                  r={isSelected ? 5.5 : 3.5}
-                  fill={isSelected ? "#0b3b32" : "#ffffff"}
-                  stroke="#0b3b32"
-                  strokeWidth="2"
-                  style={{ pointerEvents: "none", transition: "r 0.12s ease" }}
-                />
-              )}
-              <text
-                x={p.x}
-                y={height - 8}
-                textAnchor="middle"
-                fontSize="10"
-                fontWeight={isSelected ? 700 : 400}
-                fill={isSelected ? "#111917" : "#64706b"}
-                style={{ pointerEvents: "none" }}
-              >
-                {p.snap.snapshot_date.slice(5)}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
+      {pts.map((p, idx) => {
+        const colW = pts.length > 1 ? innerW / (pts.length - 1) : innerW;
+        return (
+          <rect
+            key={p.snap.snapshot_date}
+            x={p.x - colW / 2}
+            y={0}
+            width={colW}
+            height={height}
+            fill="transparent"
+            style={{ cursor: "pointer" }}
+            onMouseEnter={() => {
+              setHoverIdx(idx);
+              onHoverSnapshot?.(p.snap);
+            }}
+          />
+        );
+      })}
+    </svg>
   );
 }

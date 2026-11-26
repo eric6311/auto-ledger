@@ -2,54 +2,51 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
-  Building2,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
   KeyRound,
-  Landmark,
   LogOut,
   Pencil,
+  Plus,
   RefreshCw,
-  TrendingUp,
+  Search,
+  Wallet,
   X,
 } from "lucide-react";
 import { assetsApi, clearStoredToken, getStoredToken, setStoredToken } from "./api";
-import { AllocationDonut, CATEGORY_COLORS, SnapshotTrendChart, formatTWD } from "./components/Charts";
+import {
+  ARC_COLORS,
+  ArcGauge,
+  MiniTrendCurve,
+  formatNumber,
+  formatShortK,
+  formatTWD,
+} from "./components/Charts";
 import type { AssetOverview, AssetSnapshot, BankDeposit, FundItem, TaiwanStockItem } from "./types";
 
-type TabKey = "banks" | "funds" | "stocks";
+type NavTab = "overview" | "banks" | "funds" | "stocks";
 
-function useCountUp(target: number, durationMs = 520): number {
-  const [display, setDisplay] = useState(target);
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "早安，歡迎回來！";
+  if (hour < 18) return "午安，歡迎回來！";
+  return "晚安，歡迎回來！";
+}
 
-  useEffect(() => {
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (prefersReduced || target === 0) {
-      setDisplay(target);
-      return;
-    }
-
-    let rafId = 0;
-    const startVal = display === 0 ? target * 0.85 : display;
-    const startTime = performance.now();
-
-    const tick = (now: number) => {
-      const t = Math.min((now - startTime) / durationMs, 1);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setDisplay(Math.round(startVal + (target - startVal) * eased));
-      if (t < 1) {
-        rafId = requestAnimationFrame(tick);
-      }
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target]);
-
-  return display;
+function formatDateTime(iso: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-TW", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 export function App() {
@@ -63,9 +60,12 @@ export function App() {
   const [funds, setFunds] = useState<FundItem[]>([]);
   const [stocks, setStocks] = useState<TaiwanStockItem[]>([]);
 
-  const [activeTab, setActiveTab] = useState<TabKey>("banks");
-  const [trendMode, setTrendMode] = useState<"total" | "breakdown">("total");
+  const [activeNav, setActiveNav] = useState<NavTab>("overview");
+  const [searchQuery, setSearchQuery] = useState("");
   const [hideAmounts, setHideAmounts] = useState(false);
+
+  const [expandedGroup, setExpandedGroup] = useState<"banks" | "funds" | "stocks" | null>("banks");
+  const [hoveredSnap, setHoveredSnap] = useState<AssetSnapshot | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -74,8 +74,6 @@ export function App() {
   const [editingBank, setEditingBank] = useState<BankDeposit | null>(null);
   const [editingFund, setEditingFund] = useState<FundItem | null>(null);
   const [editingStock, setEditingStock] = useState<TaiwanStockItem | null>(null);
-
-  const animatedTotal = useCountUp(overview?.total_assets ?? 0);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -142,16 +140,16 @@ export function App() {
   if (!isAuthed) {
     return (
       <div className="auth-screen">
-        <div className="card auth-card reveal">
-          <div className="brand" style={{ marginBottom: 18 }}>
-            <div className="brand-mark">A</div>
+        <div className="auth-card reveal">
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
+            <BrandLogo />
             <div>
-              <h1>自動記帳</h1>
-              <p>私人資產總覽系統</p>
+              <h2 style={{ margin: 0, fontSize: "1.2rem" }}>自動記帳</h2>
+              <span style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}>個人資產管理儀表板</span>
             </div>
           </div>
-          <p className="card-subtitle" style={{ marginBottom: 20, lineHeight: 1.6 }}>
-            請輸入 API Bearer Token 連線至本地後端服務，預設開發 Token 已為您預填。
+          <p style={{ color: "var(--ink-muted)", fontSize: "0.86rem", marginBottom: 20 }}>
+            請輸入 API Bearer Token 連線至本地後端服務（預設開發 Token 已預填）。
           </p>
           <form onSubmit={handleLogin}>
             <div className="form-field">
@@ -171,7 +169,7 @@ export function App() {
             {authError && (
               <p style={{ color: "var(--negative)", fontSize: "0.84rem", marginTop: 0 }}>{authError}</p>
             )}
-            <button type="submit" className="btn btn-primary" style={{ width: "100%", justifyContent: "center" }}>
+            <button type="submit" className="btn-black-pill" style={{ width: "100%", justifyContent: "center" }}>
               連線並載入資產總覽
             </button>
           </form>
@@ -180,246 +178,431 @@ export function App() {
     );
   }
 
-  // Period-over-period snapshot delta
+  const q = searchQuery.trim().toLowerCase();
+  const filteredBanks = q
+    ? banks.filter((b) => b.bank_name.toLowerCase().includes(q) || b.note.toLowerCase().includes(q))
+    : banks;
+  const filteredFunds = q
+    ? funds.filter((f) => f.fund_name.toLowerCase().includes(q) || f.fund_code.toLowerCase().includes(q))
+    : funds;
+  const filteredStocks = q
+    ? stocks.filter((s) => s.broker_name.toLowerCase().includes(q) || s.highlight_note.toLowerCase().includes(q))
+    : stocks;
+
   const latestSnap = snapshots.length >= 1 ? snapshots[snapshots.length - 1] : null;
   const prevSnap = snapshots.length >= 2 ? snapshots[snapshots.length - 2] : null;
-  const deltaAmount = latestSnap && prevSnap ? latestSnap.total_assets - prevSnap.total_assets : null;
+  const deltaAmount = latestSnap && prevSnap ? latestSnap.total_assets - prevSnap.total_assets : 0;
   const deltaPct =
-    deltaAmount !== null && prevSnap && prevSnap.total_assets > 0
-      ? (deltaAmount / prevSnap.total_assets) * 100
-      : null;
-
-  const getSharePct = (category: string) =>
-    overview?.allocations.find((a) => a.category === category)?.percentage ?? 0;
+    prevSnap && prevSnap.total_assets > 0 ? (deltaAmount / prevSnap.total_assets) * 100 : 0;
 
   const totalStockPnl = stocks.reduce((acc, s) => acc + s.unrealized_pnl, 0);
   const maskedClass = hideAmounts ? "masked-blur" : "";
 
+  const getSharePct = (cat: string) =>
+    overview?.allocations.find((a) => a.category === cat)?.percentage ?? 0;
+
+  const maxCategoryAmount = Math.max(
+    overview?.fund_total ?? 0,
+    overview?.bank_deposit_total ?? 0,
+    overview?.taiwan_stock_total ?? 0,
+    1
+  );
+
+  const activeTrendSnap = hoveredSnap ?? latestSnap;
+
   return (
-    <div className="container reveal">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">A</div>
-          <div>
-            <h1>私人資產總覽</h1>
-            <p>{overview?.excludes_liabilities_note ?? "彙整基金市值、台股庫存與銀行存款"}</p>
-          </div>
-        </div>
-        <div className="actions">
+    <div className="app-shell reveal">
+      {/* Top Floating Nav */}
+      <header className="nav-bar">
+        <button className="logo-btn" onClick={() => setActiveNav("overview")} aria-label="回到總覽">
+          <BrandLogo />
+        </button>
+
+        <nav className="nav-pills" aria-label="主要導覽">
           <button
-            className="btn btn-ghost"
+            className={`nav-pill ${activeNav === "overview" ? "active" : ""}`}
+            onClick={() => setActiveNav("overview")}
+          >
+            總覽
+          </button>
+          <button
+            className={`nav-pill ${activeNav === "banks" ? "active" : ""}`}
+            onClick={() => setActiveNav("banks")}
+          >
+            銀行存款
+          </button>
+          <button
+            className={`nav-pill ${activeNav === "funds" ? "active" : ""}`}
+            onClick={() => setActiveNav("funds")}
+          >
+            基金持倉
+          </button>
+          <button
+            className={`nav-pill ${activeNav === "stocks" ? "active" : ""}`}
+            onClick={() => setActiveNav("stocks")}
+          >
+            台股庫存
+          </button>
+        </nav>
+
+        <div className="nav-tools">
+          <button
+            className="icon-circle"
             onClick={() => setHideAmounts((v) => !v)}
             title={hideAmounts ? "顯示金額" : "隱藏金額"}
             aria-label={hideAmounts ? "顯示金額" : "隱藏金額"}
           >
-            {hideAmounts ? <EyeOff size={16} /> : <Eye size={16} />}
-            <span>{hideAmounts ? "顯示金額" : "隱藏金額"}</span>
+            {hideAmounts ? <EyeOff size={17} /> : <Eye size={17} />}
           </button>
-          <button className="btn btn-primary" onClick={handleSync} disabled={syncing || loading}>
-            <RefreshCw size={15} className={syncing ? "spin" : ""} />
-            {syncing ? "更新中..." : "更新資產快照"}
-          </button>
-          <button className="btn btn-ghost" onClick={handleLogout} title="登出" aria-label="登出">
-            <LogOut size={16} />
+          <button className="icon-circle" onClick={handleLogout} title="登出" aria-label="登出">
+            <LogOut size={17} />
           </button>
         </div>
       </header>
 
+      {/* Greeting + Primary CTA */}
+      <div className="greeting-row">
+        <h1 className="greeting-title">{getGreeting()}</h1>
+        <button className="btn-black-pill" onClick={handleSync} disabled={syncing || loading}>
+          <RefreshCw size={15} className={syncing ? "spin" : ""} />
+          {syncing ? "更新中..." : "+ 更新資產快照"}
+        </button>
+      </div>
+
+      {/* Filter Chips & Search */}
+      <div className="filter-row">
+        <div className="filter-chips">
+          <span className="chip">
+            更新時間：{formatDateTime(overview?.last_updated_at || latestSnap?.created_at || "")}
+          </span>
+          <span className="chip">共 {snapshots.length} 筆快照</span>
+          {overview?.excludes_liabilities_note && (
+            <span className="chip" style={{ color: "var(--ink-muted)", fontWeight: 500 }}>
+              {overview.excludes_liabilities_note}
+            </span>
+          )}
+        </div>
+
+        <div className="search-box">
+          <Search size={15} color="#8B909A" />
+          <input
+            type="search"
+            placeholder="搜尋銀行、基金或備註..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
       {banner && (
         <div className="banner" role="status">
           <span>{banner}</span>
-          <button className="btn btn-sm" onClick={() => setBanner("")}>
+          <button className="pill-ghost" onClick={() => setBanner("")}>
             關閉
           </button>
         </div>
       )}
 
-      {overview && (
-        <>
-          {/* Hero Net Worth Masthead */}
-          <section className="masthead">
-            <div className="masthead-top">
-              <div>
-                <div className="masthead-label">淨資產總額</div>
-                <div className="masthead-value-row">
-                  <div className={`masthead-value mono ${maskedClass}`}>{formatTWD(animatedTotal)}</div>
-                  {deltaAmount !== null && deltaPct !== null && (
-                    <span className={`delta-pill mono ${deltaAmount >= 0 ? "up" : "down"} ${maskedClass}`}>
-                      {deltaAmount >= 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
-                      {deltaAmount >= 0 ? "+" : ""}
-                      {formatTWD(deltaAmount)} ({deltaPct >= 0 ? "+" : ""}
-                      {deltaPct.toFixed(1)}%)
-                    </span>
-                  )}
+      {/* OVERVIEW BENTO */}
+      {activeNav === "overview" && overview && (
+        <main className="bento-grid">
+          {/* LEFT COLUMN: My Accounts + Overlapping Cards + Tree */}
+          <section className="bento-card tall">
+            <div className="bento-head">
+              <h2 className="bento-title">我的帳戶</h2>
+              <button
+                className="pill-ghost"
+                onClick={() => {
+                  if (banks[0]) setEditingBank(banks[0]);
+                  else setActiveNav("banks");
+                }}
+              >
+                <Plus size={13} /> 補登帳戶
+              </button>
+            </div>
+
+            {/* Overlapping Purple + Frosted Asset Card */}
+            <div className="wallet-cards">
+              <div className="wallet-card-back">
+                <div style={{ display: "flex", gap: 4 }}>
+                  <span style={{ width: 12, height: 12, borderRadius: "50%", background: "rgba(255,255,255,0.9)" }} />
+                  <span style={{ width: 12, height: 12, borderRadius: "50%", background: "rgba(255,255,255,0.45)", marginLeft: -5 }} />
+                </div>
+                <div className="mono" style={{ fontSize: "0.74rem", opacity: 0.9 }}>
+                  •••• {banks.length} 家
                 </div>
               </div>
-              <div className="masthead-meta">
-                <strong>基準與對帳單彙整</strong>
-                <span>最後更新：{overview.last_updated_at || latestSnap?.snapshot_date || "—"}</span>
-              </div>
-            </div>
 
-            <div className="ribbon-wrap">
-              <div className="ribbon-bar" aria-label="資產配置比例條">
-                {overview.allocations.map((item) => (
-                  <div
-                    key={item.category}
-                    className="ribbon-seg"
-                    style={{
-                      width: `${item.percentage}%`,
-                      backgroundColor: CATEGORY_COLORS[item.category] ?? "#64706b",
-                    }}
-                    title={`${item.label} ${item.percentage}%`}
-                  />
-                ))}
-              </div>
-              <div className="ribbon-legend">
-                {overview.allocations.map((item) => (
-                  <span key={item.category} className="ribbon-legend-item">
-                    <span
-                      className="dot"
-                      style={{ backgroundColor: CATEGORY_COLORS[item.category] ?? "#64706b", marginRight: 0 }}
-                    />
-                    <span>{item.label}</span>
-                    <span className="mono">{item.percentage}%</span>
+              <div className="wallet-card-front">
+                <div className="wallet-card-row">
+                  <span style={{ fontWeight: 800, fontSize: "0.95rem", letterSpacing: "-0.02em" }}>
+                    ASSET TWD
                   </span>
-                ))}
+                  <span style={{ fontSize: "0.74rem", color: "var(--ink-muted)", fontWeight: 600 }}>
+                    個人總覽
+                  </span>
+                </div>
+                <div>
+                  <div style={{ fontSize: "0.72rem", color: "var(--ink-muted)" }}>淨資產總額</div>
+                  <div className={`num-display ${maskedClass}`} style={{ fontSize: "1.35rem", fontWeight: 700 }}>
+                    {formatTWD(overview.total_assets)}
+                  </div>
+                </div>
+                <div className="wallet-card-row" style={{ fontSize: "0.74rem", color: "var(--ink-muted)" }}>
+                  <span className="mono">••• {funds.length + banks.length} 項目</span>
+                  <span className="mono">{latestSnap?.snapshot_date.slice(5) ?? "LIVE"}</span>
+                </div>
               </div>
+            </div>
+
+            {/* Net Worth Summary Line */}
+            <div className="networth-row">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: "0.94rem" }}>
+                <Wallet size={16} /> 淨資產合計
+              </span>
+              <span className={`mono ${maskedClass}`} style={{ fontWeight: 700, fontSize: "0.96rem" }}>
+                {formatTWD(overview.total_assets)}
+              </span>
+            </div>
+
+            {/* Expandable Account Tree */}
+            <div className="tree-group">
+              <button
+                className="tree-trigger"
+                onClick={() => setExpandedGroup(expandedGroup === "banks" ? null : "banks")}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {expandedGroup === "banks" ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  銀行存款 ({filteredBanks.length})
+                </span>
+                <span className={`mono ${maskedClass}`} style={{ fontSize: "0.86rem" }}>
+                  {formatTWD(overview.bank_deposit_total)}
+                </span>
+              </button>
+              {expandedGroup === "banks" && (
+                <div className="tree-items">
+                  {filteredBanks.map((b) => (
+                    <button key={b.bank_code} className="tree-item" onClick={() => setEditingBank(b)}>
+                      <span>{b.bank_name}</span>
+                      <span className={`mono ${maskedClass}`}>{formatTWD(b.total_balance)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="tree-group">
+              <button
+                className="tree-trigger"
+                onClick={() => setExpandedGroup(expandedGroup === "funds" ? null : "funds")}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {expandedGroup === "funds" ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  基金持倉 ({filteredFunds.length})
+                </span>
+                <span className={`mono ${maskedClass}`} style={{ fontSize: "0.86rem" }}>
+                  {formatTWD(overview.fund_total)}
+                </span>
+              </button>
+              {expandedGroup === "funds" && (
+                <div className="tree-items">
+                  {filteredFunds.map((f) => (
+                    <button key={f.fund_code} className="tree-item" onClick={() => setEditingFund(f)}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 165 }}>
+                        {f.fund_name}
+                      </span>
+                      <span className={`mono ${maskedClass}`}>{formatTWD(f.market_value)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="tree-group">
+              <button
+                className="tree-trigger"
+                onClick={() => setExpandedGroup(expandedGroup === "stocks" ? null : "stocks")}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  {expandedGroup === "stocks" ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  台股庫存 ({filteredStocks.length})
+                </span>
+                <span className={`mono ${maskedClass}`} style={{ fontSize: "0.86rem" }}>
+                  {formatTWD(overview.taiwan_stock_total)}
+                </span>
+              </button>
+              {expandedGroup === "stocks" && (
+                <div className="tree-items">
+                  {filteredStocks.map((s) => (
+                    <button key={s.broker_code} className="tree-item" onClick={() => setEditingStock(s)}>
+                      <span>{s.broker_name}</span>
+                      <span className={`mono ${maskedClass}`}>{formatTWD(s.market_value)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
 
-          {/* 3-Column Asset Class Strip */}
-          <section className="asset-strip">
-            <div className="asset-card fund">
-              <div className="asset-card-head">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <TrendingUp size={15} color={CATEGORY_COLORS.fund} /> 基金市值
-                </span>
-                <span className="share-chip mono">{getSharePct("fund")}%</span>
+          {/* MIDDLE COLUMN: Asset Allocation Pillars + Historical Trend */}
+          <div className="bento-col-stack">
+            <section className="bento-card">
+              <div className="bento-head">
+                <h2 className="bento-title">資產配置結構</h2>
+                <button className="pill-ghost" onClick={() => setActiveNav("banks")}>
+                  查看明細 <ChevronRight size={13} />
+                </button>
               </div>
-              <div className={`asset-card-value mono ${maskedClass}`}>{formatTWD(overview.fund_total)}</div>
-              <div className="asset-card-sub">
-                <span>鉅亨買基金</span>
-                <span>{funds.length} 檔持倉</span>
-              </div>
-            </div>
 
-            <div className="asset-card stock">
-              <div className="asset-card-head">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <Landmark size={15} color={CATEGORY_COLORS.taiwan_stock} /> 台股庫存
-                </span>
-                <span className="share-chip mono">{getSharePct("taiwan_stock")}%</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div className={`big-split-num num-display ${maskedClass}`}>
+                  <span className="currency">$</span>
+                  {formatShortK(overview.total_assets)}
+                </div>
+                <div style={{ fontSize: "0.78rem", color: "var(--ink-muted)", lineHeight: 1.35 }}>
+                  目前總資產
+                  <br />
+                  三大類即時彙整
+                </div>
               </div>
-              <div className={`asset-card-value mono ${maskedClass}`}>
-                {formatTWD(overview.taiwan_stock_total)}
-              </div>
-              <div className="asset-card-sub">
-                <span>永豐金證券</span>
-                <span
-                  className={`mono ${maskedClass}`}
-                  style={{
-                    color: totalStockPnl >= 0 ? "var(--positive)" : "var(--negative)",
-                    fontWeight: 600,
-                  }}
-                >
-                  未實現 {totalStockPnl >= 0 ? "+" : ""}
-                  {formatTWD(totalStockPnl)}
-                </span>
-              </div>
-            </div>
 
-            <div className="asset-card bank">
-              <div className="asset-card-head">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <Building2 size={15} color={CATEGORY_COLORS.bank_deposit} /> 銀行存款
-                </span>
-                <span className="share-chip mono">{getSharePct("bank_deposit")}%</span>
-              </div>
-              <div className={`asset-card-value mono ${maskedClass}`}>
-                {formatTWD(overview.bank_deposit_total)}
-              </div>
-              <div className="asset-card-sub">
-                <span>多幣別帳戶彙整</span>
-                <span>{banks.length} 家銀行</span>
-              </div>
-            </div>
-          </section>
+              <div className="pillar-grid">
+                <div className="pillar-col">
+                  <div className={`pillar-amount num-display ${maskedClass}`}>
+                    {formatTWD(overview.fund_total)}
+                  </div>
+                  <div className="pillar-label">基金市值</div>
+                  <div className="pillar-track">
+                    <div
+                      className="pillar-bar black"
+                      style={{ height: `${Math.max((overview.fund_total / maxCategoryAmount) * 100, 28)}%` }}
+                    />
+                  </div>
+                </div>
 
-          {/* Charts Grid */}
-          <section className="charts-grid">
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">資產配置比例</h2>
-                <span className="card-subtitle">移動游標檢視細項</span>
+                <div className="pillar-col">
+                  <div className={`pillar-amount num-display ${maskedClass}`}>
+                    {formatTWD(overview.bank_deposit_total)}
+                  </div>
+                  <div className="pillar-label">銀行存款</div>
+                  <div className="pillar-track">
+                    <div
+                      className="pillar-bar violet"
+                      style={{
+                        height: `${Math.max((overview.bank_deposit_total / maxCategoryAmount) * 100, 28)}%`,
+                      }}
+                    >
+                      <span className="pillar-badge">{getSharePct("bank_deposit")}%</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pillar-col">
+                  <div className={`pillar-amount num-display ${maskedClass}`}>
+                    {formatTWD(overview.taiwan_stock_total)}
+                  </div>
+                  <div className="pillar-label">台股庫存</div>
+                  <div className="pillar-track">
+                    <div
+                      className="pillar-bar striped"
+                      style={{
+                        height: `${Math.max((overview.taiwan_stock_total / maxCategoryAmount) * 100, 28)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
-              <AllocationDonut
+            </section>
+
+            <section className="bento-card" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+              <div className="bento-head">
+                <h2 className="bento-title">歷史資產趨勢</h2>
+                <span style={{ fontSize: "0.78rem", color: "var(--ink-muted)", fontWeight: 600 }}>
+                  {activeTrendSnap ? activeTrendSnap.snapshot_date : "近幾期"}
+                </span>
+              </div>
+
+              <div className="trend-card-body">
+                <div>
+                  <div className={`big-split-num num-display ${maskedClass}`} style={{ fontSize: "1.9rem" }}>
+                    <span className="currency">$</span>
+                    {formatNumber(activeTrendSnap?.total_assets ?? overview.total_assets)}
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <span className={`trend-badge ${deltaAmount >= 0 ? "up" : "down"} ${maskedClass}`}>
+                      {deltaAmount >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
+                      {deltaPct >= 0 ? "+" : ""}
+                      {deltaPct.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+
+                <MiniTrendCurve
+                  snapshots={snapshots}
+                  variant="violet"
+                  onHoverSnapshot={(s) => setHoveredSnap(s)}
+                />
+              </div>
+            </section>
+          </div>
+
+          {/* RIGHT COLUMN: Arc Gauge + Full Violet Feature Card */}
+          <div className="bento-col-stack">
+            <section className="bento-card">
+              <div className="bento-head" style={{ marginBottom: 4 }}>
+                <h2 className="bento-title">資產配置比例</h2>
+                <span style={{ fontSize: "0.76rem", color: "var(--ink-muted)" }}>懸浮檢視佔比</span>
+              </div>
+              <ArcGauge
                 allocations={overview.allocations}
                 total={overview.total_assets}
                 masked={hideAmounts}
               />
-            </div>
+            </section>
 
-            <div className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title">歷史資產快照趨勢</h2>
-                  <span className="card-subtitle">共 {snapshots.length} 筆快照紀錄</span>
-                </div>
-                <div className="segmented" role="group" aria-label="趨勢圖檢視模式">
-                  <button
-                    className={trendMode === "total" ? "active" : ""}
-                    onClick={() => setTrendMode("total")}
-                  >
-                    總資產曲線
-                  </button>
-                  <button
-                    className={trendMode === "breakdown" ? "active" : ""}
-                    onClick={() => setTrendMode("breakdown")}
-                  >
-                    各類別對比
-                  </button>
-                </div>
+            <section className="bento-card violet-feature">
+              <div className="bento-head">
+                <h2 className="bento-title" style={{ color: "#FFFFFF" }}>
+                  台股未實現損益
+                </h2>
+                <span style={{ fontSize: "0.78rem", color: "rgba(255,255,255,0.8)", fontWeight: 600 }}>
+                  {stocks[0]?.broker_name ?? "永豐金證券"}
+                </span>
               </div>
-              <SnapshotTrendChart snapshots={snapshots} mode={trendMode} masked={hideAmounts} />
-            </div>
-          </section>
-        </>
+
+              <div className="trend-card-body">
+                <div>
+                  <div className={`big-split-num num-display ${maskedClass}`} style={{ fontSize: "1.9rem", color: "#FFFFFF" }}>
+                    <span className="currency">{totalStockPnl >= 0 ? "+$" : "-$"}</span>
+                    {formatNumber(Math.abs(totalStockPnl))}
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <span className={`violet-badge ${maskedClass}`}>
+                      庫存市值 {formatShortK(overview.taiwan_stock_total)}
+                    </span>
+                  </div>
+                </div>
+
+                <MiniTrendCurve
+                  snapshots={snapshots}
+                  variant="white"
+                  valueAccessor={(s) => s.taiwan_stock_total}
+                />
+              </div>
+            </section>
+          </div>
+        </main>
       )}
 
-      {/* Ledger Tables */}
-      <section className="card">
-        <div className="tabs-header">
-          <div className="tabs" role="tablist">
-            <button
-              role="tab"
-              aria-selected={activeTab === "banks"}
-              className={`tab-btn ${activeTab === "banks" ? "active" : ""}`}
-              onClick={() => setActiveTab("banks")}
-            >
-              銀行存款明細 ({banks.length})
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === "funds"}
-              className={`tab-btn ${activeTab === "funds" ? "active" : ""}`}
-              onClick={() => setActiveTab("funds")}
-            >
-              基金持倉與基準 ({funds.length})
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === "stocks"}
-              className={`tab-btn ${activeTab === "stocks" ? "active" : ""}`}
-              onClick={() => setActiveTab("stocks")}
-            >
-              台股庫存 ({stocks.length})
-            </button>
+      {/* DETAIL TABLES FOR BANKS / FUNDS / STOCKS */}
+      {activeNav === "banks" && (
+        <section className="bento-card">
+          <div className="bento-head">
+            <h2 className="bento-title">銀行存款明細 ({filteredBanks.length})</h2>
+            <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>
+              合計 {formatTWD(overview?.bank_deposit_total ?? 0)}
+            </span>
           </div>
-          <span className="card-subtitle">點擊右側按鈕可補登或調整基準</span>
-        </div>
-
-        {activeTab === "banks" && (
           <div className="table-wrap">
             <table>
               <thead>
@@ -435,12 +618,12 @@ export function App() {
                 </tr>
               </thead>
               <tbody>
-                {banks.map((b) => {
+                {filteredBanks.map((b) => {
                   const bankTotal = overview?.bank_deposit_total ?? 0;
                   const ratio = bankTotal > 0 ? Math.min((b.total_balance / bankTotal) * 100, 100) : 0;
                   return (
                     <tr key={b.bank_code}>
-                      <td style={{ fontWeight: 600 }}>{b.bank_name}</td>
+                      <td style={{ fontWeight: 700 }}>{b.bank_name}</td>
                       <td className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.82rem" }}>
                         {b.statement_date}
                       </td>
@@ -453,7 +636,7 @@ export function App() {
                         <div className="inline-bar-track" title={`佔存款 ${ratio.toFixed(1)}%`}>
                           <div
                             className="inline-bar-fill"
-                            style={{ width: `${ratio}%`, backgroundColor: CATEGORY_COLORS.bank_deposit }}
+                            style={{ width: `${ratio}%`, backgroundColor: ARC_COLORS.bank_deposit }}
                           />
                         </div>
                       </td>
@@ -464,7 +647,7 @@ export function App() {
                       </td>
                       <td style={{ color: "var(--ink-muted)", fontSize: "0.82rem" }}>{b.note || "—"}</td>
                       <td className="num">
-                        <button className="btn btn-sm" onClick={() => setEditingBank(b)}>
+                        <button className="pill-ghost" onClick={() => setEditingBank(b)}>
                           <Pencil size={12} /> 補登
                         </button>
                       </td>
@@ -474,9 +657,17 @@ export function App() {
               </tbody>
             </table>
           </div>
-        )}
+        </section>
+      )}
 
-        {activeTab === "funds" && (
+      {activeNav === "funds" && (
+        <section className="bento-card">
+          <div className="bento-head">
+            <h2 className="bento-title">基金持倉與基準設定 ({filteredFunds.length})</h2>
+            <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>
+              合計 {formatTWD(overview?.fund_total ?? 0)}
+            </span>
+          </div>
           <div className="table-wrap">
             <table>
               <thead>
@@ -491,13 +682,13 @@ export function App() {
                 </tr>
               </thead>
               <tbody>
-                {funds.map((f) => {
+                {filteredFunds.map((f) => {
                   const fundTotal = overview?.fund_total ?? 0;
                   const ratio = fundTotal > 0 ? Math.min((f.market_value / fundTotal) * 100, 100) : 0;
                   return (
                     <tr key={f.fund_code}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>
+                        <div style={{ fontWeight: 700 }}>
                           ({f.fund_code}) {f.fund_name}
                         </div>
                         <div style={{ fontSize: "0.76rem", color: "var(--ink-muted)", marginTop: 2 }}>
@@ -517,12 +708,12 @@ export function App() {
                         <div className="inline-bar-track" title={`佔基金 ${ratio.toFixed(1)}%`}>
                           <div
                             className="inline-bar-fill"
-                            style={{ width: `${ratio}%`, backgroundColor: CATEGORY_COLORS.fund }}
+                            style={{ width: `${ratio}%`, backgroundColor: ARC_COLORS.fund }}
                           />
                         </div>
                       </td>
                       <td className="num">
-                        <button className="btn btn-sm" onClick={() => setEditingFund(f)}>
+                        <button className="pill-ghost" onClick={() => setEditingFund(f)}>
                           <Pencil size={12} /> 基準設定
                         </button>
                       </td>
@@ -532,9 +723,17 @@ export function App() {
               </tbody>
             </table>
           </div>
-        )}
+        </section>
+      )}
 
-        {activeTab === "stocks" && (
+      {activeNav === "stocks" && (
+        <section className="bento-card">
+          <div className="bento-head">
+            <h2 className="bento-title">台股庫存明細 ({filteredStocks.length})</h2>
+            <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>
+              合計 {formatTWD(overview?.taiwan_stock_total ?? 0)}
+            </span>
+          </div>
           <div className="table-wrap">
             <table>
               <thead>
@@ -548,9 +747,9 @@ export function App() {
                 </tr>
               </thead>
               <tbody>
-                {stocks.map((s) => (
+                {filteredStocks.map((s) => (
                   <tr key={s.broker_code}>
-                    <td style={{ fontWeight: 600 }}>{s.broker_name}</td>
+                    <td style={{ fontWeight: 700 }}>{s.broker_name}</td>
                     <td className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.82rem" }}>
                       {s.data_timestamp}
                     </td>
@@ -559,7 +758,7 @@ export function App() {
                     </td>
                     <td className="num">
                       <span
-                        className={`pnl-pill mono ${s.unrealized_pnl >= 0 ? "pos" : "neg"} ${maskedClass}`}
+                        className={`trend-badge mono ${s.unrealized_pnl >= 0 ? "up" : "down"} ${maskedClass}`}
                       >
                         {s.unrealized_pnl >= 0 ? "+" : ""}
                         {formatTWD(s.unrealized_pnl)}
@@ -569,7 +768,7 @@ export function App() {
                       {s.highlight_note || "—"}
                     </td>
                     <td className="num">
-                      <button className="btn btn-sm" onClick={() => setEditingStock(s)}>
+                      <button className="pill-ghost" onClick={() => setEditingStock(s)}>
                         <Pencil size={12} /> 更新
                       </button>
                     </td>
@@ -578,9 +777,10 @@ export function App() {
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
+      {/* Slide-over Drawers */}
       {editingBank && (
         <BankEditDrawer
           bank={editingBank}
@@ -617,6 +817,20 @@ export function App() {
   );
 }
 
+function BrandLogo() {
+  return (
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect width="32" height="32" rx="10" fill="#0D0F12" />
+      <path
+        d="M11 19.5C9.067 19.5 7.5 17.933 7.5 16C7.5 14.067 9.067 12.5 11 12.5H14.5M21 12.5C22.933 12.5 24.5 14.067 24.5 16C24.5 17.933 22.933 19.5 21 19.5H17.5M12.5 16H19.5"
+        stroke="#FFFFFF"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 function DrawerShell({
   title,
   subtitle,
@@ -649,7 +863,7 @@ function DrawerShell({
             <h3>{title}</h3>
             <p className="drawer-sub">{subtitle}</p>
           </div>
-          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="關閉抽屜">
+          <button className="icon-circle" onClick={onClose} aria-label="關閉抽屜">
             <X size={18} />
           </button>
         </div>
@@ -710,10 +924,10 @@ function BankEditDrawer({
           <input type="text" value={note} onChange={(e) => setNote(e.target.value)} />
         </div>
         <div className="drawer-actions">
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="pill-ghost" onClick={onClose}>
             取消
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
+          <button type="submit" className="btn-black-pill" disabled={saving}>
             {saving ? "儲存中..." : "儲存並更新快照"}
           </button>
         </div>
@@ -785,10 +999,10 @@ function FundEditDrawer({
           />
         </div>
         <div className="drawer-actions">
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="pill-ghost" onClick={onClose}>
             取消
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
+          <button type="submit" className="btn-black-pill" disabled={saving}>
             {saving ? "儲存中..." : "儲存並更新快照"}
           </button>
         </div>
@@ -859,10 +1073,10 @@ function StockEditDrawer({
           <input type="text" value={note} onChange={(e) => setNote(e.target.value)} />
         </div>
         <div className="drawer-actions">
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="pill-ghost" onClick={onClose}>
             取消
           </button>
-          <button type="submit" className="btn btn-primary" disabled={saving}>
+          <button type="submit" className="btn-black-pill" disabled={saving}>
             {saving ? "儲存中..." : "儲存並更新快照"}
           </button>
         </div>
